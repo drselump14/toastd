@@ -1,0 +1,96 @@
+# toastd config: ~/.config/toastd/config.yaml
+# Saved changes load at once; a broken file is refused with a toast and the
+# old config stays. Quote colours: a bare # starts a YAML comment.
+#
+# Style keys (defaults, modes, variants, watchers.*.style):
+#   font          font name, e.g. Menlo (default: system font)
+#   size          points (27)
+#   duration      seconds, or inf (2; modes are always inf)
+#   position      center top bottom left right top-left top-right
+#                 bottom-left bottom-right, or "X,Y" (0..1, 0,0 = top-left)
+#   background    "#RRGGBB" or "#RRGGBBAA"   ("#000000BF")
+#   text_color    ("#FFFFFF")
+#   border_color  toast outline ("#FFFFFF")
+#   border_width  toast outline (2)
+#   radius        corner radius (default: round ends, at most 27)
+
+defaults: {}
+
+# toast mode NAME [on|off|toggle|base|VARIANT]
+#   text       toast shown while the mode is on (leave out for border only)
+#   border     {color, width}: frame round every screen while on
+#   variants   {name: {text, border, style keys}} swapped in with
+#              `toast mode NAME name`, back with `toast mode NAME base`
+#   off_with   [modes] turned off together with this one
+#   watch_app  {bundle_id, grace, timeout, on_close: {run: [argv], off: [modes]}}
+#              ends the mode when the app's screen-sized window closes, or
+#              never shows up within `grace` s, or after `timeout` s
+#
+# Apps can install their own modes as files in ~/.config/toastd/modes.d/
+# (see examples/modes.d/): NAME.yaml holds one mode (same keys as below), or
+# `modes: {name: {...}}` for several. A broken file, or a name already taken
+# (this file wins), is skipped with a warning; `toast modes` lists every mode
+# and its file. `toast mode NAME off` for a mode that is gone is a no-op.
+modes:
+  # Karabiner "Mouse Keys Mode v4" (lcmd+lctrl+m)
+  mousekeys:
+    text: "🖱  MOUSE KEYS  ·  hjkl move  ·  space click  ·  ⇧space right-click  ·  s/f slow/fast  ·  d scroll  ·  esc/q exit"
+    border: { color: "#FF8C00D9", width: 6 }
+    variants:
+      scroll:
+        text: "🖱  MOUSE KEYS  ·  SCROLL  ·  hjkl scroll"
+        border: { color: "#3399FFD9" }
+
+  # Karabiner "Shottr area capture with vi keys" (cmd+shift+4 / hyper+4).
+  # Ends as soon as Shottr's capture overlay closes, however the capture
+  # ended, and resets the Karabiner variables so hjkl are free again.
+  shottr:
+    text: "📸  SHOTTR VI  ·  ? help"
+    off_with: [shottr_help]
+    watch_app:
+      bundle_id: cc.ffitch.shottr
+      grace: 3
+      timeout: 300
+      on_close:
+        off: [mousekeys]
+        run:
+          - /Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli
+          - --set-variables
+          - '{"shottr_vi":0,"mouse_keys_mode_v4":0}'
+
+  shottr_help:
+    font: Menlo
+    size: 18
+    text: |-
+      📸  SHOTTR VI
+
+      h j k l               move pointer
+      hold s / f            slower / faster
+      hold space/v + hjkl   drag selection
+      release space/v       take the shot
+      trackpad drag         also works
+      u                     pointer to screen centre
+      esc / q               cancel
+      ?                     toggle this help
+
+watchers:
+  # an app holding Secure Keyboard Entry blocks skhd's event tap
+  secure_input:
+    enabled: true
+    interval: 2
+    on_text: "􀎡  Secure input ON ({app})\nskhd hotkeys paused"
+    on_duration: 5
+    off_text: "􀎥  Secure input off, hotkeys back"
+    off_duration: 1.5
+
+  # skhd.zig hotloads skhdrc itself; this reports the result of a save
+  skhd_reload:
+    enabled: true
+    config: ~/.config/skhd/skhdrc
+    log: ~/Library/Logs/skhd.log
+    process: skhd
+    ok_text: skhdrc reloaded
+    ok_duration: 1
+    error_text: "skhdrc not reloaded, old bindings kept:\n{error}"
+    error_duration: 8
+    down_text: "skhd is not running (skhd --status)"

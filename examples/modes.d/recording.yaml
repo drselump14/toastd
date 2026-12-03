@@ -1,0 +1,8 @@
+# Example drop-in mode: copy to ~/.config/toastd/modes.d/recording.yaml.
+# One mode per file, named after the file:
+#   toast mode recording on | off | toggle
+# (`modes: {name: {...}, ...}` at the top instead defines several modes.)
+text: "● REC"
+position: top-right
+background: "#B00020E6"
+border: { color: "#FF0000CC", width: 4 }
