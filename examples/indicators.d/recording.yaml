@@ -1,0 +1,8 @@
+# Example drop-in indicator: copy to ~/.config/toastd/indicators.d/recording.yaml.
+# One indicator per file, named after the file:
+#   toast on recording | toast off recording | toast toggle recording
+# (`indicators: {name: {...}, ...}` at the top instead defines several.)
+text: "● REC"
+position: top-right
+background: "#B00020E6"
+border: { color: "#FF0000CC", width: 4 }

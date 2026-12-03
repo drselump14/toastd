@@ -1,4 +1,4 @@
-// toastd: on-screen toasts (hs.alert look) and config-defined mode markers,
+// toastd: on-screen toasts (hs.alert look) and config-defined indicators,
 // as a launchd agent. Replaces Hammerspoon's hs.alert / modetoast / mousekeys
 // / shottrvi / securewatch / skhd-reload watcher.
 //
@@ -13,23 +13,24 @@
 //                                         bottom-left, bottom-right, or X,Y
 //                                         (0..1 of the screen, 0,0 = top-left)
 //   toast hide ID                         close one toast
-//   toast clear                           close every toast (not modes)
-//   toast mode NAME [on|off|toggle|base|VARIANT]
-//                                         a mode from the config (default on);
-//                                         a variant only applies while it is on
-//   toast modes                           list modes and the file of each
+//   toast clear                           close every toast (not indicators)
+//   toast on|off|toggle NAME              an indicator from the config
+//   toast set NAME VARIANT|base           swap its variant (only while it is on)
+//   toast list                            list indicators and the file of each
 //   toast reload                          re-read the config (also on save)
 //   toast ping                            exit 0 if the daemon answers
 //
-// Config: ~/.config/toastd/config.yaml (see config.example.yaml): the default
-// toast look, the modes (text, style, screen border, variants, app watch) and
-// the watchers. A broken config is refused and the old one kept.
+// A toast whose text starts with a command word needs `show`: `toast show on air`.
 //
-// Drop-in modes: ~/.config/toastd/modes.d/*.yaml, so other apps can install
-// their own. A file is one mode named after the file (shottr.yaml -> shottr),
-// or `modes: {name: {...}, ...}` for several. Files load in name order; a
-// broken file, or a mode name that is already taken (config.yaml wins), is
-// skipped with a warning and never blocks the rest.
+// Config: ~/.config/toastd/config.yaml (see config.example.yaml): the default
+// toast look, the indicators (text, style, screen border, variants, app
+// watch) and the watchers. A broken config is refused and the old one kept.
+//
+// Drop-in indicators: ~/.config/toastd/indicators.d/*.yaml, so other apps can
+// install their own. A file is one indicator named after the file
+// (shottr.yaml -> shottr), or `indicators: {name: {...}, ...}` for several.
+// Files load in name order; a broken file, or a name that is already taken
+// (config.yaml wins), is skipped with a warning and never blocks the rest.
 //
 // The CLI talks to the daemon over a unix socket and waits for its answer, so
 // commands from one shell line (`toast clear; toast show x`) arrive in order,
@@ -48,7 +49,7 @@ let sockDir = home + "/Library/Application Support/toastd"
 let sockPath = sockDir + "/sock"
 let configDir = home + "/.config/toastd"
 let configPath = configDir + "/config.yaml"
-let modesDir = configDir + "/modes.d"
+let indicatorsDir = configDir + "/indicators.d"
 
 func warn(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 
@@ -117,11 +118,12 @@ if args.first != "daemon" {
         usage: toast [show] [-i ID] [-d SECS|inf] [-p POS] [-f FONT] [-s SIZE] TEXT...
                POS: center top bottom left right top-left top-right
                     bottom-left bottom-right, or X,Y (0..1, 0,0 = top-left)
-               toast hide ID | clear | modes | reload | ping
-               toast mode NAME [on|off|toggle|base|VARIANT]
+               toast hide ID | clear | list | reload | ping
+               toast on|off|toggle NAME
+               toast set NAME VARIANT|base
                toast daemon
         config: \(configPath)
-        drop-in modes: \(modesDir)/*.yaml
+        drop-in indicators: \(indicatorsDir)/*.yaml
         """)
         exit(args.isEmpty ? 2 : 0)
     }
@@ -259,11 +261,11 @@ struct Style {
 
 final class Config {
     var defaults: Dict = [:]
-    var modes: [String: Dict] = [:]
+    var indicators: [String: Dict] = [:]
     var watchers: [String: Dict] = [:]
 
-    var sources: [String: String] = [:] // mode -> file it came from
-    var warnings: [String] = []          // drop-in files/modes that were skipped
+    var sources: [String: String] = [:] // indicator -> file it came from
+    var warnings: [String] = []          // drop-in files/indicators that were skipped
 
     static func load() throws -> Config {
         let c = Config()
@@ -274,51 +276,51 @@ final class Config {
             if let root = root {
                 guard let d = normalize(root) as? Dict else { throw ConfigError("config.yaml: top level must be a mapping") }
                 c.defaults = d["defaults"] as? Dict ?? [:]
-                c.modes = d["modes"] as? [String: Dict] ?? [:]
+                c.indicators = d["indicators"] as? [String: Dict] ?? [:]
                 c.watchers = d["watchers"] as? [String: Dict] ?? [:]
             }
         }
-        for n in c.modes.keys { c.sources[n] = "config.yaml" }
+        for n in c.indicators.keys { c.sources[n] = "config.yaml" }
         do { _ = try Style.build(merge(builtinStyle, c.defaults)) } catch { throw ConfigError("defaults: \(error)") }
 
         let added = c.loadDropIns()
-        // config.yaml's own modes: strict, like the rest of that file
-        for n in c.modes.keys where c.sources[n] == "config.yaml" { try c.validateMode(n) }
+        // config.yaml's own indicators: strict, like the rest of that file
+        for n in c.indicators.keys where c.sources[n] == "config.yaml" { try c.validateIndicator(n) }
         // drop-ins: a bad one is dropped, the rest load
         for n in added {
-            do { try c.validateMode(n) } catch {
+            do { try c.validateIndicator(n) } catch {
                 c.warnings.append("\(c.sources[n]!): \(oneLine(error))")
-                c.modes[n] = nil
+                c.indicators[n] = nil
                 c.sources[n] = nil
             }
         }
         return c
     }
 
-    // modes.d/*.yaml in name order; returns the mode names it added
+    // indicators.d/*.yaml in name order; returns the indicator names it added
     private func loadDropIns() -> [String] {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(atPath: modesDir) else { return [] }
+        guard let files = try? fm.contentsOfDirectory(atPath: indicatorsDir) else { return [] }
         var added: [String] = []
         for f in files.sorted() where f.hasSuffix(".yaml") || f.hasSuffix(".yml") {
-            let src = "modes.d/" + f
+            let src = "indicators.d/" + f
             do {
-                let text = try String(contentsOfFile: modesDir + "/" + f, encoding: .utf8)
+                let text = try String(contentsOfFile: indicatorsDir + "/" + f, encoding: .utf8)
                 guard let root = try Yams.load(yaml: text) else { throw ConfigError("empty file") }
                 guard let d = normalize(root) as? Dict else { throw ConfigError("top level must be a mapping") }
-                let fileModes: [String: Dict]
-                if let m = d["modes"] {
-                    guard let mm = m as? [String: Dict] else { throw ConfigError("modes: want name: {mode}") }
-                    fileModes = mm
+                let fileIndicators: [String: Dict]
+                if let m = d["indicators"] {
+                    guard let mm = m as? [String: Dict] else { throw ConfigError("indicators: want name: {indicator}") }
+                    fileIndicators = mm
                 } else {
-                    fileModes = [((f as NSString).deletingPathExtension): d]
+                    fileIndicators = [((f as NSString).deletingPathExtension): d]
                 }
-                for (n, m) in fileModes.sorted(by: { $0.key < $1.key }) {
+                for (n, m) in fileIndicators.sorted(by: { $0.key < $1.key }) {
                     if let other = sources[n] {
-                        warnings.append("\(src): mode \(n) already defined in \(other), skipped")
+                        warnings.append("\(src): indicator \(n) already defined in \(other), skipped")
                         continue
                     }
-                    modes[n] = m
+                    indicators[n] = m
                     sources[n] = src
                     added.append(n)
                 }
@@ -330,41 +332,41 @@ final class Config {
     }
 
     // build every style once so typos fail at load, not when a hotkey fires
-    func validateMode(_ name: String) throws {
-        let m = modes[name] ?? [:]
+    func validateIndicator(_ name: String) throws {
+        let m = indicators[name] ?? [:]
         for v in [""] + Array((m["variants"] as? [String: Dict] ?? [:]).keys) {
-            let label = v.isEmpty ? "modes.\(name)" : "modes.\(name).variants.\(v)"
+            let label = v.isEmpty ? "indicators.\(name)" : "indicators.\(name).variants.\(v)"
             do {
-                _ = try Style.build(modeStyleDict(name, v))
+                _ = try Style.build(indicatorStyleDict(name, v))
                 _ = try borderColor(name, v)
             } catch { throw ConfigError("\(label): \(error)") }
         }
-        for o in m["off_with"] as? [String] ?? [] where modes[o] == nil {
-            throw ConfigError("modes.\(name).off_with: no mode \(o)")
+        for o in m["off_with"] as? [String] ?? [] where indicators[o] == nil {
+            throw ConfigError("indicators.\(name).off_with: no indicator \(o)")
         }
         if let w = m["watch_app"] as? Dict {
-            guard w["bundle_id"] is String else { throw ConfigError("modes.\(name).watch_app: bundle_id missing") }
-            for o in (w["on_close"] as? Dict)?["off"] as? [String] ?? [] where modes[o] == nil {
-                throw ConfigError("modes.\(name).watch_app.on_close.off: no mode \(o)")
+            guard w["bundle_id"] is String else { throw ConfigError("indicators.\(name).watch_app: bundle_id missing") }
+            for o in (w["on_close"] as? Dict)?["off"] as? [String] ?? [] where indicators[o] == nil {
+                throw ConfigError("indicators.\(name).watch_app.on_close.off: no indicator \(o)")
             }
         }
     }
 
     func variant(_ name: String, _ v: String) -> Dict? {
-        v.isEmpty ? [:] : (modes[name]?["variants"] as? [String: Dict])?[v]
+        v.isEmpty ? [:] : (indicators[name]?["variants"] as? [String: Dict])?[v]
     }
 
-    // defaults < mode < variant; modes stay up until turned off
-    func modeStyleDict(_ name: String, _ v: String) -> Dict {
-        merge(builtinStyle, defaults, ["duration": "inf"], modes[name], variant(name, v))
+    // defaults < indicator < variant; indicators stay up until turned off
+    func indicatorStyleDict(_ name: String, _ v: String) -> Dict {
+        merge(builtinStyle, defaults, ["duration": "inf"], indicators[name], variant(name, v))
     }
 
-    func modeText(_ name: String, _ v: String) -> String? {
-        (variant(name, v)?["text"] ?? modes[name]?["text"]) as? String
+    func indicatorText(_ name: String, _ v: String) -> String? {
+        (variant(name, v)?["text"] ?? indicators[name]?["text"]) as? String
     }
 
     func border(_ name: String, _ v: String) -> Dict? {
-        let base = modes[name]?["border"] as? Dict
+        let base = indicators[name]?["border"] as? Dict
         let over = variant(name, v)?["border"] as? Dict
         return base == nil && over == nil ? nil : merge(base, over)
     }
@@ -511,9 +513,9 @@ final class Toaster {
         for t in toasts where t.id == id { remove(t, animated: animated) }
     }
 
-    // `toast clear`: everything except mode toasts, which belong to their mode
+    // `toast clear`: everything except indicator toasts, which belong to their indicator
     func clear() {
-        for t in toasts where !(t.id?.hasPrefix("mode:") ?? false) { remove(t, animated: false) }
+        for t in toasts where !(t.id?.hasPrefix("ind:") ?? false) { remove(t, animated: false) }
     }
 
     private func remove(_ t: Toast, animated: Bool) {
@@ -555,14 +557,14 @@ final class Toaster {
     }
 }
 
-// MARK: - Modes
+// MARK: - Indicators
 
-// A mode is a named marker defined in the config: a toast that stays up, an
-// optional coloured border round every screen, variants that swap text/style
-// while it is on, and an optional app watch that ends the mode when that
-// app's full-screen window closes. Whoever owns the real mode (Karabiner,
-// skhd) turns it on and off with `toast mode NAME on|off`.
-final class Modes {
+// An indicator is a named marker defined in the config: a toast that stays
+// up, an optional coloured border round every screen, variants that swap
+// text/style while it is on, and an optional app watch that turns it off when
+// that app's full-screen window closes. Whoever owns the real state
+// (Karabiner, skhd) turns it on and off with `toast on|off NAME`.
+final class Indicators {
     let toaster: Toaster
     var config: Config
     private var active: [String: String] = [:] // name -> variant ("" = base)
@@ -579,22 +581,23 @@ final class Modes {
         }
     }
 
-    func command(_ name: String, _ arg: String) throws {
-        if arg == "off" && config.modes[name] == nil { return } // nothing to turn off
-        guard let m = config.modes[name] else {
-            let known = config.modes.keys.sorted().joined(separator: ", ")
-            throw ConfigError("unknown mode \(name) (config has: \(known.isEmpty ? "none" : known))")
+    // verb: on | off | toggle | set (variant: a variant name or "base")
+    func command(_ verb: String, _ name: String, _ variant: String?) throws {
+        if verb == "off" && config.indicators[name] == nil { return } // nothing to turn off
+        guard let m = config.indicators[name] else {
+            let known = config.indicators.keys.sorted().joined(separator: ", ")
+            throw ConfigError("unknown indicator \(name) (config has: \(known.isEmpty ? "none" : known))")
         }
-        switch arg {
+        switch verb {
         case "on": try on(name)
         case "off": off(name)
         case "toggle": if active[name] == nil { try on(name) } else { off(name) }
-        case "base": if active[name] != nil { try render(name, "") }
-        default:
-            guard (m["variants"] as? [String: Dict])?[arg] != nil else {
-                throw ConfigError("mode \(name) has no variant \(arg)")
+        default: // set
+            let v = variant ?? "base"
+            if v != "base" && (m["variants"] as? [String: Dict])?[v] == nil {
+                throw ConfigError("indicator \(name) has no variant \(v)")
             }
-            if active[name] != nil { try render(name, arg) }
+            if active[name] != nil { try render(name, v == "base" ? "" : v) }
         }
     }
 
@@ -604,12 +607,12 @@ final class Modes {
     }
 
     private func render(_ name: String, _ v: String) throws {
-        let style = try Style.build(config.modeStyleDict(name, v))
+        let style = try Style.build(config.indicatorStyleDict(name, v))
         active[name] = v
-        if let text = config.modeText(name, v), !text.isEmpty {
-            toaster.show(text, id: "mode:" + name, style: style)
+        if let text = config.indicatorText(name, v), !text.isEmpty {
+            toaster.show(text, id: "ind:" + name, style: style)
         } else {
-            toaster.hide("mode:" + name, animated: false)
+            toaster.hide("ind:" + name, animated: false)
         }
         drawBorder(name, v)
     }
@@ -618,15 +621,15 @@ final class Modes {
         guard active.removeValue(forKey: name) != nil else { return }
         watches.removeValue(forKey: name)?.invalidate()
         for b in borders.removeValue(forKey: name) ?? [] { b.orderOut(nil) }
-        toaster.hide("mode:" + name)
-        for o in config.modes[name]?["off_with"] as? [String] ?? [] { off(o) }
+        toaster.hide("ind:" + name)
+        for o in config.indicators[name]?["off_with"] as? [String] ?? [] { off(o) }
     }
 
-    // after a reload: redraw what is on, drop modes the config lost
+    // after a reload: redraw what is on, drop indicators the config lost
     func reconfigure(_ c: Config) {
         config = c
         for (n, v) in active {
-            if c.modes[n] == nil || c.variant(n, v) == nil { off(n); continue }
+            if c.indicators[n] == nil || c.variant(n, v) == nil { off(n); continue }
             try? render(n, v)
         }
     }
@@ -658,12 +661,12 @@ final class Modes {
         borders[name] = panels
     }
 
-    // watch_app: { bundle_id, grace, timeout, on_close: { run: [argv], off: [modes] } }
-    // The mode ends when the app's screen-sized window closes (or never opens
+    // watch_app: { bundle_id, grace, timeout, on_close: { run: [argv], off: [indicators] } }
+    // The indicator turns off when the app's screen-sized window closes (or never opens
     // within `grace` seconds, or after `timeout`).
     private func startWatch(_ name: String) {
         watches.removeValue(forKey: name)?.invalidate()
-        guard let w = config.modes[name]?["watch_app"] as? Dict, let bundle = w["bundle_id"] as? String else { return }
+        guard let w = config.indicators[name]?["watch_app"] as? Dict, let bundle = w["bundle_id"] as? String else { return }
         let grace = num(w["grace"]) ?? 3
         let timeout = num(w["timeout"]) ?? 300
         var seen = false
@@ -681,7 +684,7 @@ final class Modes {
     }
 
     private func appClosed(_ name: String, _ w: Dict) {
-        log("\(name): app window closed, ending mode")
+        log("\(name): app window closed, ending indicator")
         off(name)
         let close = w["on_close"] as? Dict ?? [:]
         for o in close["off"] as? [String] ?? [] { off(o) }
@@ -839,7 +842,7 @@ final class SkhdWatch {
 final class Daemon: NSObject, NSApplicationDelegate {
     let toaster = Toaster()
     var config = Config()
-    lazy var modes = Modes(toaster: toaster, config: config)
+    lazy var indicators = Indicators(toaster: toaster, config: config)
     var secure: SecureWatch?
     var skhd: SkhdWatch?
     var configWatch: FSWatch?
@@ -849,15 +852,15 @@ final class Daemon: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         listen()
-        try? FileManager.default.createDirectory(atPath: modesDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(atPath: indicatorsDir, withIntermediateDirectories: true)
         if let err = reload() {
             toaster.show("toastd: " + err, id: nil, style: Style(seconds: 8))
         } else {
             showWarnings()
         }
-        // FSEvents streams are recursive: this also sees modes.d/
+        // FSEvents streams are recursive: this also sees indicators.d/
         let isConfig: (String) -> Bool = { p in
-            p == configPath || (p.hasPrefix(modesDir + "/") && (p.hasSuffix(".yaml") || p.hasSuffix(".yml")))
+            p == configPath || (p.hasPrefix(indicatorsDir + "/") && (p.hasSuffix(".yaml") || p.hasSuffix(".yml")))
         }
         configWatch = FSWatch(dir: configDir, delay: 0.3, match: isConfig) { [weak self] in
             guard let self = self else { return }
@@ -886,7 +889,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
             return "\(error)"
         }
         config = c
-        modes.reconfigure(c)
+        indicators.reconfigure(c)
         let secureWasOn = secure?.wasOn ?? false
         secure?.stop(); secure = nil
         skhd?.stop(); skhd = nil
@@ -897,7 +900,7 @@ final class Daemon: NSObject, NSApplicationDelegate {
             skhd = SkhdWatch(toaster: toaster, config: c, cfg: w)
         }
         for w in c.warnings { log("skipped: \(w)") }
-        log("config loaded: \(c.modes.count) modes, watchers: \(secure != nil ? "secure_input " : "")\(skhd != nil ? "skhd_reload" : "")")
+        log("config loaded: \(c.indicators.count) indicators, watchers: \(secure != nil ? "secure_input " : "")\(skhd != nil ? "skhd_reload" : "")")
         return nil
     }
 
@@ -909,9 +912,9 @@ final class Daemon: NSObject, NSApplicationDelegate {
         case "reload":
             if let err = reload() { return err }
             return (["ok"] + config.warnings.map { "warning: " + $0 }).joined(separator: "\n")
-        case "modes":
-            let rows = config.modes.keys.sorted().map { n -> String in
-                let vs = (config.modes[n]?["variants"] as? [String: Dict] ?? [:]).keys.sorted()
+        case "list":
+            let rows = config.indicators.keys.sorted().map { n -> String in
+                let vs = (config.indicators[n]?["variants"] as? [String: Dict] ?? [:]).keys.sorted()
                 let name = vs.isEmpty ? n : "\(n) [\(vs.joined(separator: ","))]"
                 return name.padding(toLength: max(28, name.count + 2), withPad: " ", startingAt: 0) + config.sources[n]!
             }
@@ -923,9 +926,13 @@ final class Daemon: NSObject, NSApplicationDelegate {
             guard a.count == 2 else { return "usage: toast hide ID" }
             toaster.hide(a[1])
             return "ok"
-        case "mode":
-            guard a.count == 2 || a.count == 3 else { return "usage: toast mode NAME [on|off|toggle|base|VARIANT]" }
-            do { try modes.command(a[1], a.count == 3 ? a[2] : "on") } catch { return "\(error)" }
+        case "on", "off", "toggle":
+            guard a.count == 2 else { return "usage: toast \(cmd) NAME" }
+            do { try indicators.command(cmd, a[1], nil) } catch { return "\(error)" }
+            return "ok"
+        case "set":
+            guard a.count == 3 else { return "usage: toast set NAME VARIANT|base" }
+            do { try indicators.command("set", a[1], a[2]) } catch { return "\(error)" }
             return "ok"
         case "show":
             return show(Array(a.dropFirst()))

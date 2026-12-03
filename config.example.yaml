@@ -2,10 +2,10 @@
 # Saved changes load at once; a broken file is refused with a toast and the
 # old config stays. Quote colours: a bare # starts a YAML comment.
 #
-# Style keys (defaults, modes, variants, watchers.*.style):
+# Style keys (defaults, indicators, variants, watchers.*.style):
 #   font          font name, e.g. Menlo (default: system font)
 #   size          points (27)
-#   duration      seconds, or inf (2; modes are always inf)
+#   duration      seconds, or inf (2; indicators are always inf)
 #   position      center top bottom left right top-left top-right
 #                 bottom-left bottom-right, or "X,Y" (0..1, 0,0 = top-left)
 #   background    "#RRGGBB" or "#RRGGBBAA"   ("#000000BF")
@@ -16,22 +16,27 @@
 
 defaults: {}
 
-# toast mode NAME [on|off|toggle|base|VARIANT]
-#   text       toast shown while the mode is on (leave out for border only)
+# Indicators: toasts (and screen borders) that stay up while something is on.
+#   toast on|off|toggle NAME
+#   toast set NAME VARIANT|base
+#   toast list
+# Keys:
+#   text       toast shown while it is on (leave out for border only)
 #   border     {color, width}: frame round every screen while on
 #   variants   {name: {text, border, style keys}} swapped in with
-#              `toast mode NAME name`, back with `toast mode NAME base`
-#   off_with   [modes] turned off together with this one
-#   watch_app  {bundle_id, grace, timeout, on_close: {run: [argv], off: [modes]}}
-#              ends the mode when the app's screen-sized window closes, or
+#              `toast set NAME name`, back with `toast set NAME base`
+#   off_with   [indicators] turned off together with this one
+#   watch_app  {bundle_id, grace, timeout, on_close: {run: [argv], off: [indicators]}}
+#              turns it off when the app's screen-sized window closes, or
 #              never shows up within `grace` s, or after `timeout` s
 #
-# Apps can install their own modes as files in ~/.config/toastd/modes.d/
-# (see examples/modes.d/): NAME.yaml holds one mode (same keys as below), or
-# `modes: {name: {...}}` for several. A broken file, or a name already taken
-# (this file wins), is skipped with a warning; `toast modes` lists every mode
-# and its file. `toast mode NAME off` for a mode that is gone is a no-op.
-modes:
+# Apps can install their own as files in ~/.config/toastd/indicators.d/
+# (see examples/indicators.d/): NAME.yaml holds one indicator (same keys as
+# below), or `indicators: {name: {...}}` for several. A broken file, or a name
+# already taken (this file wins), is skipped with a warning; `toast list`
+# shows every indicator and its file. `toast off NAME` for one that is gone
+# is a no-op.
+indicators:
   # Karabiner "Mouse Keys Mode v4" (lcmd+lctrl+m)
   mousekeys:
     text: "🖱  MOUSE KEYS  ·  hjkl move  ·  space click  ·  ⇧space right-click  ·  s/f slow/fast  ·  d scroll  ·  esc/q exit"
